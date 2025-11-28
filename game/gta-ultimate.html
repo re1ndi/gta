@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GTA Web Pro: City Edition</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Russo+One&display=swap');
+
+        body { 
+            margin: 0; overflow: hidden; background: #000; 
+            font-family: 'Russo One', sans-serif;
+            touch-action: none;
+            user-select: none;
+        }
+        canvas { display: block; }
+
+        /* UI LAYERS */
+        .screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; 
+            align-items: center; justify-content: center;
+            z-index: 10; pointer-events: none; /* Allow click through unless button */
+        }
+        
+        /* MAIN MENU */
+        #menu-screen { background: rgba(0,0,0,0.8); pointer-events: auto; }
+        h1 { 
+            color: #f1c40f; font-size: 50px; text-transform: uppercase; 
+            text-shadow: 4px 4px 0 #000; margin-bottom: 10px; text-align: center;
+        }
+        p { color: #fff; font-family: sans-serif; margin-bottom: 30px; }
+        
+        .btn-ui {
+            background: #e74c3c; color: white; border: 4px solid #c0392b;
+            padding: 15px 40px; font-size: 24px; cursor: pointer;
+            font-family: 'Russo One', sans-serif; text-transform: uppercase;
+            box-shadow: 0 5px 0 #922b21; border-radius: 10px;
+            transition: transform 0.1s;
+        }
+        .btn-ui:active { transform: translateY(4px); box-shadow: 0 1px 0 #922b21; }
+
+        /* HUD & GAME OVER */
+        #game-over-screen { background: rgba(100, 0, 0, 0.8); display: none; pointer-events: auto; }
+        #hud { 
+            position: absolute; top: 10px; right: 10px; width: 200px;
+            pointer-events: none; display: none;
+        }
+        .bar-box { background: rgba(0,0,0,0.5); padding: 5px; border-radius: 5px; margin-bottom: 5px; }
+        .label { color: white; font-size: 12px; margin-bottom: 2px; display: block; }
+        .bar-bg { width: 100%; height: 10px; background: #333; }
+        .bar-fill { height: 100%; background: lime; width: 100%; transition: width 0.2s; }
+
+        /* CONTROLS (MOBILE) */
+        #mobile-controls {
+            display: none; /* Default hidden on PC */
+            position: absolute; bottom: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; z-index: 5;
+        }
+        .control-area {
+            position: absolute; bottom: 20px;
+            width: 150px; height: 150px;
+            pointer-events: auto;
+        }
+        #stick-zone { left: 20px; }
+        #action-zone { right: 20px; display: flex; align-items: flex-end; justify-content: flex-end; }
+        
+        .action-btn {
+            width: 80px; height: 80px;
+            background: rgba(255, 255, 255, 0.2);
+            border: 3px solid rgba(255, 255, 255, 0.6);
+            border-radius: 50%; color: white;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 20px; backdrop-filter: blur(5px);
+        }
+        .action-btn:active { background: rgba(255, 255, 255, 0.5); }
+    </style>
+</head>
+<body>
+
+    <div id="menu-screen" class="screen">
+        <h1>Grand City<br>Auto Web</h1>
+        <p>Gunakan WASD (Laptop) atau Joystick (HP)</p>
+        <button class="btn-ui" onclick="startGame()">MULAI PETUALANGAN</button>
+    </div>
+
+    <div id="game-over-screen" class="screen">
+        <h1 style="color: red;">WASTED</h1>
+        <button class="btn-ui" onclick="resetGame()">MAIN LAGI</button>
+    </div>
+
+    <div id="hud">
+        <div class="bar-box">
+            <span class="label">KONDISI MOBIL</span>
+            <div class="bar-bg"><div id="car-health" class="bar-fill"></div></div>
+        </div>
+        <div class="bar-box">
+            <span class="label">STATUS: <span id="player-status" style="color:yellow">Jalan Kaki</span></span>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="mobile-controls">
+        <div id="stick-zone" class="control-area"></div>
+        <div id="action-zone" class="control-area">
+            <div id="btn-action" class="action-btn">F</div>
+        </div>
+    </div>
+
+    <script>
+        // --- SYSTEM SETUP ---
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        
+        // Deteksi Mobile
+        const isMobile = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+        if(isMobile) document.getElementById("mobile-controls").style.display = "block";
+
+        let SCREEN_W, SCREEN_H;
+        function resize() {
+            SCREEN_W = window.innerWidth;
+            SCREEN_H = window.innerHeight;
+            canvas.width = SCREEN_W;
+            canvas.height = SCREEN_H;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // --- GAME CONSTANTS ---
+        const TILE_SIZE = 400; // Ukuran satu blok kota
+        const ROAD_WIDTH = 120;
+        const MAP_ROWS = 6;
+        const MAP_COLS = 6;
+        const MAP_W = MAP_COLS * TILE_SIZE;
+        const MAP_H = MAP_ROWS * TILE_SIZE;
+
+        // --- GAME STATE ---
+        let gameState = "MENU"; // MENU, PLAYING, GAMEOVER
+        
+        const inputs = { x: 0, y: 0, action: false };
+        const keys = { w:0, a:0, s:0, d:0 };
+        
+        // Objek Game
+        const camera = { x: 0, y: 0 };
+        const player = { x: 200, y: 200, r: 8, angle: 0, speed: 4, visible: true, inCar: false };
+        const car = { 
+            x: 250, y: 200, w: 28, h: 50, angle: 0, 
+            speed: 0, maxSpeed: 14, drift: 0, health: 100, 
+            color: '#e74c3c', active: true 
+        };
+        let particles = [];
+        let buildings = [];
+
+        // --- MAP GENERATION (Sistem Grid Jalan Raya) ---
+        function generateMap() {
+            buildings = [];
+            for (let r = 0; r < MAP_ROWS; r++) {
+                for (let c = 0; c < MAP_COLS; c++) {
+                    // Setiap cell adalah blok bangunan yang dikelilingi jalan
+                    let bx = c * TILE_SIZE;
+                    let by = r * TILE_SIZE;
+                    
+                    // Buat Gedung di tengah tile (disisakan ruang untuk jalan)
+                    let bSize = TILE_SIZE - ROAD_WIDTH; 
+                    let bX = bx + ROAD_WIDTH/2;
+                    let bY = by + ROAD_WIDTH/2;
+
+                    // Randomize building (Ada yang parkiran, ada yang gedung tinggi)
+                    if(Math.random() > 0.1) {
+                        buildings.push({
+                            x: bX, y: bY, w: bSize, h: bSize,
+                            color: getRandomColor(),
+                            type: Math.random() > 0.5 ? 'tall' : 'flat'
+                        });
+                    }
+                }
+            }
+        }
+        
+        function getRandomColor() {
+            const colors = ['#34495e', '#2c3e50', '#7f8c8d', '#8e44ad', '#2980b9', '#d35400'];
+            return colors[Math.floor(Math.random() * colors.length)];
+        }
+
+        generateMap();
+
+        // --- INPUT HANDLING (Hybrid: Keyboard + Touch) ---
+        
+        // Keyboard
+        window.addEventListener('keydown', e => {
+            if(e.key.toLowerCase() === 'w') keys.w = 1;
+            if(e.key.toLowerCase() === 's') keys.s = 1;
+            if(e.key.toLowerCase() === 'a') keys.a = 1;
+            if(e.key.toLowerCase() === 'd') keys.d = 1;
+            if(e.key.toLowerCase() === 'f') handleAction();
+        });
+        window.addEventListener('keyup', e => {
+            if(e.key.toLowerCase() === 'w') keys.w = 0;
+            if(e.key.toLowerCase() === 's') keys.s = 0;
+            if(e.key.toLowerCase() === 'a') keys.a = 0;
+            if(e.key.toLowerCase() === 'd') keys.d = 0;
+        });
+
+        // Touch Joystick Logic
+        const stick = { active: false, startX:0, startY:0, currX:0, currY:0, valX:0, valY:0 };
+        const stickZone = document.getElementById('stick-zone');
+        const btnAction = document.getElementById('btn-action');
+
+        stickZone.addEventListener('touchstart', e => {
+            e.preventDefault();
+            const t = e.changedTouches[0];
+            stick.active = true;
+            stick.startX = t.clientX; stick.startY = t.clientY;
+            stick.currX = t.clientX; stick.currY = t.clientY;
+        });
+        stickZone.addEventListener('touchmove', e => {
+            if(!stick.active) return;
+            e.preventDefault();
+            const t = e.changedTouches[0];
+            stick.currX = t.clientX; stick.currY = t.clientY;
+            
+            let dx = stick.currX - stick.startX;
+            let dy = stick.currY - stick.startY;
+            let dist = Math.min(Math.hypot(dx, dy), 50); // Max radius 50
+            let angle = Math.atan2(dy, dx);
+            
+            stick.valX = (Math.cos(angle) * dist) / 50;
+            stick.valY = (Math.sin(angle) * dist) / 50;
+        });
+        stickZone.addEventListener('touchend', e => {
+            stick.active = false; stick.valX = 0; stick.valY = 0;
+        });
+        
+        btnAction.addEventListener('touchstart', (e) => { e.preventDefault(); handleAction(); });
+
+        // --- CORE GAME LOOP ---
+
+        function startGame() {
+            document.getElementById('menu-screen').style.display = 'none';
+            document.getElementById('hud').style.display = 'block';
+            gameState = 'PLAYING';
+            loop();
+        }
+
+        function resetGame() {
+            player.x = 200; player.y = 200; player.inCar = false; player.visible = true;
+            car.x = 250; car.y = 200; car.speed = 0; car.health = 100;
+            document.getElementById('game-over-screen').style.display = 'none';
+            gameState = 'PLAYING';
+            particles = [];
+        }
+
+        function handleAction() {
+            if(gameState !== 'PLAYING') return;
+
+            // Logic Masuk/Keluar Mobil
+            let dist = Math.hypot(player.x - car.x, player.y - car.y);
+            
+            if(player.inCar) {
+                // Keluar
+                if(Math.abs(car.speed) < 2) {
+                    player.inCar = false;
+                    player.visible = true;
+                    player.x = car.x + 30; player.y = car.y;
+                    document.getElementById('btn-action').innerText = "F";
+                    document.getElementById('player-status').innerText = "Jalan Kaki";
+                }
+            } else {
+                // Masuk
+                if(dist < 50) {
+                    player.inCar = true;
+                    player.visible = false;
+                    document.getElementById('btn-action').innerText = "GAS";
+                    document.getElementById('player-status').innerText = "Nyetir";
+                }
+            }
+        }
+
+        function update() {
+            // Gabungkan Input Keyboard & Touch
+            inputs.x = stick.active ? stick.valX : (keys.d - keys.a);
+            inputs.y = stick.active ? stick.valY : (keys.s - keys.w);
+
+            // 1. UPDATE PLAYER / CAR
+            if (player.inCar) {
+                // Mobil Physics
+                if(inputs.y < -0.1) { // Gas
+                    if(car.speed < car.maxSpeed) car.speed += 0.2 * Math.abs(inputs.y);
+                } else if(inputs.y > 0.1) { // Rem/Mundur
+                    if(car.speed > -4) car.speed -= 0.2 * Math.abs(inputs.y);
+                } else {
+                    car.speed *= 0.96; // Friksi
+                }
+
+                if(Math.abs(car.speed) > 0.5) {
+                    let turn = 0.06 * inputs.x;
+                    if(car.speed < 0) turn *= -1; // Balik setir pas mundur
+                    car.angle += turn;
+                }
+
+                car.x += Math.sin(car.angle) * car.speed;
+                car.y -= Math.cos(car.angle) * car.speed;
+                
+                player.x = car.x; player.y = car.y;
+                
+                checkCollision(car);
+
+            } else {
+                // Jalan Kaki Physics
+                let moveSpeed = player.speed;
+                if(Math.abs(inputs.x) > 0 || Math.abs(inputs.y) > 0) {
+                    player.angle = Math.atan2(inputs.y, inputs.x) + Math.PI/2;
+                    player.x += inputs.x * moveSpeed;
+                    player.y += inputs.y * moveSpeed;
+                }
+                
+                // Wall Collision for Player
+                buildings.forEach(b => {
+                    if(rectCircleColliding(player.x, player.y, player.r, b)) {
+                        player.x -= inputs.x * moveSpeed;
+                        player.y -= inputs.y * moveSpeed;
+                    }
+                });
+            }
+
+            // 2. CAMERA UPDATE
+            camera.x = player.x - SCREEN_W/2;
+            camera.y = player.y - SCREEN_H/2;
+            // Clamp camera
+            camera.x = Math.max(0, Math.min(camera.x, MAP_W - SCREEN_W));
+            camera.y = Math.max(0, Math.min(camera.y, MAP_H - SCREEN_H));
+
+            // 3. UI UPDATE
+            let hpBar = document.getElementById('car-health');
+            hpBar.style.width = Math.max(0, car.health) + "%";
+            if(car.health < 30) hpBar.style.background = "red";
+            else hpBar.style.background = "lime";
+            
+            // 4. PARTICLES
+            updateParticles();
+        }
+
+        function checkCollision(obj) {
+            buildings.forEach(b => {
+                // Simple Box Collision for Car
+                if(obj.x > b.x - 20 && obj.x < b.x + b.w + 20 &&
+                   obj.y > b.y - 20 && obj.y < b.y + b.h + 20) {
+                    
+                    if(Math.abs(obj.speed) > 5) {
+                        obj.health -= Math.abs(obj.speed) * 2;
+                        spawnExplosion(obj.x, obj.y, 5);
+                        obj.speed *= -0.5; // Bounce
+                    } else {
+                        obj.speed = 0;
+                    }
+
+                    if(obj.health <= 0) gameOver();
+                }
+            });
+        }
+
+        function gameOver() {
+            gameState = "GAMEOVER";
+            spawnExplosion(car.x, car.y, 50);
+            document.getElementById('game-over-screen').style.display = 'flex';
+            document.getElementById('hud').style.display = 'none';
+        }
+
+        function spawnExplosion(x, y, count) {
+            for(let i=0; i<count; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random()-0.5)*10, vy: (Math.random()-0.5)*10,
+                    life: 1.0, color: `rgb(255, ${Math.floor(Math.random()*150)}, 0)`
+                });
+            }
+        }
+        
+        function updateParticles() {
+            for(let i=particles.length-1; i>=0; i--) {
+                let p = particles[i];
+                p.x += p.vx; p.y += p.vy;
+                p.life -= 0.03;
+                if(p.life <= 0) particles.splice(i,1);
+            }
+        }
+
+        // --- RENDERING (GRAFIS) ---
+
+        function draw() {
+            // Latar Belakang (Rumput/Tanah)
+            ctx.fillStyle = "#27ae60"; 
+            ctx.fillRect(0, 0, SCREEN_W, SCREEN_H);
+
+            ctx.save();
+            ctx.translate(-camera.x, -camera.y);
+
+            // 1. GAMBAR JALAN RAYA (Grid)
+            ctx.fillStyle = "#34495e"; // Aspal Hitam
+            // Gambar semua jalan vertikal dan horizontal
+            for(let i=0; i<=MAP_COLS; i++) {
+                let x = i * TILE_SIZE - ROAD_WIDTH/2;
+                // Jalan Vertikal
+                drawRoad(x, 0, ROAD_WIDTH, MAP_H, true);
+            }
+            for(let i=0; i<=MAP_ROWS; i++) {
+                let y = i * TILE_SIZE - ROAD_WIDTH/2;
+                // Jalan Horizontal
+                drawRoad(0, y, MAP_W, ROAD_WIDTH, false);
+            }
+
+            // 2. GAMBAR GEDUNG
+            buildings.forEach(b => {
+                // Shadow
+                ctx.fillStyle = "rgba(0,0,0,0.3)";
+                ctx.fillRect(b.x + 15, b.y + 15, b.w, b.h);
+                // Base
+                ctx.fillStyle = "#bdc3c7"; // Trotoar
+                ctx.fillRect(b.x - 5, b.y - 5, b.w + 10, b.h + 10);
+                // Building
+                ctx.fillStyle = b.color;
+                ctx.fillRect(b.x, b.y, b.w, b.h);
+                
+                // Roof Detail
+                ctx.fillStyle = "rgba(0,0,0,0.1)";
+                ctx.fillRect(b.x + 10, b.y + 10, b.w - 20, b.h - 20);
+                
+                if(b.type === 'tall') {
+                    ctx.fillStyle = "#f1c40f"; // Lights / Windows
+                    ctx.fillRect(b.x + 20, b.y + 20, 10, 10);
+                    ctx.fillRect(b.x + b.w - 30, b.y + b.h - 30, 10, 10);
+                }
+            });
+
+            // 3. GAMBAR MOBIL
+            if(car.health > 0) {
+                ctx.save();
+                ctx.translate(car.x, car.y);
+                ctx.rotate(car.angle);
+                
+                // Bayangan
+                ctx.fillStyle = "rgba(0,0,0,0.5)"; ctx.fillRect(-15, -26, 30, 56);
+                
+                // Body
+                ctx.fillStyle = car.health > 40 ? car.color : "#555"; 
+                roundedRect(ctx, -14, -25, 28, 50, 4);
+                
+                // Kaca
+                ctx.fillStyle = "#2c3e50";
+                ctx.fillRect(-12, -10, 24, 12); // Depan
+                ctx.fillRect(-12, 15, 24, 8);   // Belakang
+                
+                // Lampu
+                ctx.fillStyle = "#f1c40f"; ctx.fillRect(-12, -26, 6, 4); ctx.fillRect(6, -26, 6, 4);
+                ctx.fillStyle = "#c0392b"; ctx.fillRect(-12, 24, 6, 2); ctx.fillRect(6, 24, 6, 2);
+
+                ctx.restore();
+            }
+
+            // 4. GAMBAR PLAYER
+            if(!player.inCar && player.visible) {
+                ctx.save();
+                ctx.translate(player.x, player.y);
+                ctx.rotate(player.angle);
+                ctx.fillStyle = "black"; ctx.beginPath(); ctx.arc(2, 2, player.r, 0, 6.28); ctx.fill(); // Shadow
+                ctx.fillStyle = "#ecf0f1"; ctx.beginPath(); ctx.arc(0, 0, player.r, 0, 6.28); ctx.fill(); // Head
+                ctx.fillStyle = "#3498db"; ctx.fillRect(-6, -4, 12, 4); // Shoulders
+                ctx.restore();
+            }
+
+            // 5. PARTIKEL (Api/Asap)
+            particles.forEach(p => {
+                ctx.globalAlpha = p.life;
+                ctx.fillStyle = p.color;
+                ctx.beginPath(); ctx.arc(p.x, p.y, 5 + Math.random()*5, 0, 6.28); ctx.fill();
+            });
+            ctx.globalAlpha = 1.0;
+
+            ctx.restore();
+
+            // 6. JOYSTICK VISUAL (Kalau Mobile)
+            if(stick.active) {
+                ctx.beginPath(); 
+                ctx.arc(stick.startX, stick.startY, 50, 0, 6.28); 
+                ctx.strokeStyle = "rgba(255,255,255,0.3)"; ctx.lineWidth = 4; ctx.stroke();
+                
+                ctx.beginPath(); 
+                ctx.arc(stick.currX, stick.currY, 20, 0, 6.28); 
+                ctx.fillStyle = "rgba(255,255,255,0.5)"; ctx.fill();
+            }
+        }
+
+        function drawRoad(x, y, w, h, isVert) {
+            ctx.fillStyle = "#555"; // Warna Aspal
+            ctx.fillRect(x, y, w, h);
+            
+            // Garis Tepi (Kuning)
+            ctx.fillStyle = "#f1c40f";
+            if(isVert) {
+                ctx.fillRect(x + 5, y, 4, h);
+                ctx.fillRect(x + w - 9, y, 4, h);
+            } else {
+                ctx.fillRect(x, y + 5, w, 4);
+                ctx.fillRect(x, y + h - 9, w, 4);
+            }
+
+            // Garis Tengah (Putih Putus-putus)
+            ctx.strokeStyle = "#fff";
+            ctx.setLineDash([20, 20]);
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            if(isVert) {
+                ctx.moveTo(x + w/2, y); ctx.lineTo(x + w/2, y + h);
+            } else {
+                ctx.moveTo(x, y + h/2); ctx.lineTo(x + w, y + h/2);
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        function roundedRect(ctx, x, y, w, h, r) {
+            ctx.beginPath();
+            ctx.moveTo(x+r, y); ctx.lineTo(x+w-r, y); ctx.quadraticCurveTo(x+w, y, x+w, y+r);
+            ctx.lineTo(x+w, y+h-r); ctx.quadraticCurveTo(x+w, y+h, x+w-r, y+h);
+            ctx.lineTo(x+r, y+h); ctx.quadraticCurveTo(x, y+h, x, y+h-r);
+            ctx.lineTo(x, y+r); ctx.quadraticCurveTo(x, y, x+r, y);
+            ctx.fill();
+        }
+
+        function rectCircleColliding(cx, cy, cr, rect){
+            var distX = Math.abs(cx - rect.x - rect.w/2);
+            var distY = Math.abs(cy - rect.y - rect.h/2);
+            if (distX > (rect.w/2 + cr)) return false;
+            if (distY > (rect.h/2 + cr)) return false;
+            if (distX <= (rect.w/2)) return true; 
+            if (distY <= (rect.h/2)) return true;
+            var dx=distX-rect.w/2; var dy=distY-rect.h/2;
+            return (dx*dx+dy*dy<=(cr*cr));
+        }
+
+        function loop() {
+            if(gameState === "PLAYING") update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+    </script>
+</body>
+</html>
